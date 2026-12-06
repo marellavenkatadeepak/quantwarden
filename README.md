@@ -41,13 +41,16 @@
   - [3. Autonomous Codebase Remediation](#3-autonomous-codebase-remediation)
   - [4. CycloneDX 1.6 CBOM & SARIF 2.1.0](#4-cyclonedx-16-cbom--sarif-210)
   - [5. Sovereign AI Analysis (Gemini 3.8 Flash)](#5-sovereign-ai-analysis-gemini-38-flash)
-  - [6. CI/CD GitHub Action Quality Gate](#6-cicd-github-action-quality-gate)
-  - [7. VS Code Extension](#7-vs-code-extension)
+  - [6. Cross-Engine Independent Verification](#6-cross-engine-independent-verification)
+  - [7. CI/CD GitHub Action Quality Gate](#7-cicd-github-action-quality-gate)
+  - [8. VS Code Extension](#8-vs-code-extension)
 - [Repository Structure (Monorepo)](#repository-structure-monorepo)
 - [Quick Start](#quick-start)
 - [CLI Command Reference](#cli-command-reference)
 - [Web Dashboard Sentinel](#web-dashboard-sentinel)
-- [Real-World Benchmark Case Study: `airlinecabz.com`](#real-world-benchmark-case-study-airlinecabzcom)
+- [Web API Reference](#web-api-reference)
+- [Scoring Model](#scoring-model)
+- [Verified Live Scans](#verified-live-scans)
 - [GitHub Actions Integration](#github-actions-integration)
 - [Cryptographic Standards Reference](#cryptographic-standards-reference)
 - [License](#license)
@@ -97,9 +100,11 @@ Adversaries and nation-states are executing **Harvest Now, Decrypt Later (HNDL)*
 The web dashboard provides a live vector map visualizing an organization's public attack surface:
 - **Central Apex Hub**: Shows root domain TLS posture, overall quantum readiness score, and real-time radar sweep needle.
 - **Perimeter Leaf Nodes**: Arrayed radially around the center, mapping every API route, web service, OAuth endpoint, and mail gateway.
-- **High-Contrast Badges**: Explicitly marks every endpoint as:
-  - `[ ✓ CORRECT ]`: Fully immunized with post-quantum hybrid key encapsulation (`X25519MLKEM768`).
-  - `[ ✕ WRONG ]`: Classical ECDHE/RSA vulnerable to HNDL capture.
+- **High-Contrast Badges**: Every endpoint is marked with one of three states:
+  - `[ ✓ PQC ]`: Immunized with post-quantum hybrid key encapsulation (`X25519MLKEM768`).
+  - `[ ✕ CLASSICAL ]`: Classical ECDHE/RSA key exchange, vulnerable to HNDL capture.
+  - `[ ○ NO TLS ]`: Host did not answer the TLS probe. Greyed out and excluded from scoring — an unreachable leaf is never counted as a finding.
+- **Per-Leaf Probing**: Every discovered leaf is negotiated independently with its own ClientHello against that exact host. Subdomains commonly run different stacks (e.g. `raw.github.com` negotiates PQC while `api.github.com` stays classical under the same apex), so the engine never inherits or assumes a leaf's posture from the apex verdict.
 - **Live Vector Packet Animation**: Dynamic SVG particles flowing along connecting lines representing real-time traffic risk.
 - **Cryptographic Inspector Panel**: Click or hover any node to reveal cipher suites, certificate key lengths, signature families, and specific data assets at risk.
 
@@ -145,14 +150,39 @@ Powered by Google Gemini 3.8 Flash, QuantWarden performs automated cryptographic
 - Identifies business-critical attack vectors (e.g., session token harvesting, passenger manifests).
 - Generates tailored migration directives for Nginx, Envoy, Cloudflare, AWS ALB, and Caddy.
 
-### 6. CI/CD GitHub Action Quality Gate
+### 6. Cross-Engine Independent Verification
+
+A single probe engine can have blind spots, so QuantWarden ships a second, **deliberately independent verification lane** and reconciles the two:
+
+- **Lane 1 (main probe)**: raw TLS 1.3 ClientHello offering `X25519MLKEM768`; verdict from HelloRetryRequest / ServerHello classification.
+- **Lane 2 (independent)**: a separately written implementation — PQ-first ClientHello, its own handshake-message walker, and explicit 0x11EC selection detection.
+- **Reconciliation**: both lanes run against the apex and up to three leaves. The compare endpoint reports `full`, `partial`, `mixed`, or `independent-lane-flagged` agreement per host, with the evidence each lane observed. Disagreements are surfaced, never silently averaged away.
+
+The dashboard exposes this via the **Independent Verify** button and `GET /api/compare?domain=…`.
+
+Corroboration with established open-source tooling (manual lanes — their free APIs do not yet flag PQC-hybrid support):
+
+```bash
+# testssl.sh — protocol/cipher grading (complements, does not duplicate, PQC detection)
+testssl.sh --tlslib tls13 https://<domain>
+
+# OpenSSL >= 3.5 — direct CLI check of the ML-KEM group
+openssl s_client -connect <domain>:443 -groups X25519MLKEM768 -tls1_3 </dev/null
+
+# curl built against ML-KEM-enabled OpenSSL/BoringSSL
+curl -vI https://<domain>/ 2>&1 | grep -i 'SSL connection using'
+```
+
+SSL Labs (ssllabs.com) grades protocol hygiene (A+…F) but does not yet flag ML-KEM support — useful for cert/cipher corroboration, not for the PQC verdict.
+
+### 7. CI/CD GitHub Action Quality Gate
 
 Includes a turnkey GitHub Action (`action.yml` and workflow) to enforce PQC compliance in CI:
 - Breaks pull requests if classical crypto regressions are introduced.
 - Enforces minimum acceptable Quantum Readiness Scores (e.g., `--min-score 70`).
 - Publishes automated summary tables to `$GITHUB_STEP_SUMMARY`.
 
-### 7. VS Code Extension
+### 8. VS Code Extension
 
 Features an integrated VS Code extension:
 - Real-time diagnostic squigglies highlighting classical algorithms in the editor.
@@ -179,12 +209,17 @@ quantwarden/
 │
 ├── web/                               # Domain Sentinel Web Platform
 │   ├── public/
-│   │   └── index.html                 # Framer dark UI, Vector Radial SVG Graph & Inspector
+│   │   └── index.html                 # Dark UI, Vector Radial SVG Graph & Inspector
 │   ├── src/
 │   │   ├── ai-engine.js               # Web AI synthesis layer
-│   │   ├── probe-engine.js            # Live domain & perimeter crawler
-│   │   └── server.js                  # Express HTTP & API daemon
-│   ├── crawl.mjs                      # Attack surface discovery crawler
+│   │   ├── compare.js                 # Cross-engine reconciliation (main probe vs independent lane)
+│   │   ├── probe-engine.js            # Live domain & perimeter crawler (per-leaf probing)
+│   │   ├── server.js                  # Node HTTP & API daemon (/api/probe, /api/compare, /api/cbom, /api/sarif)
+│   │   └── lib/qprobe/
+│   │       ├── clienthello.js         # Hand-rolled TLS 1.3 ClientHello builder + HRR/SH parser
+│   │       ├── independent.js         # Independent verification lane (PQ-first probe)
+│   │       ├── mlkem768.js            # Well-formed ML-KEM-768 key-share encoding
+│   │       └── tls.js                 # Negotiation & hybrid-support probes
 │   └── package.json
 │
 ├── extension/                         # VS Code Extension
@@ -223,7 +258,7 @@ quantwarden/
 Clone the repository and install dependencies:
 
 ```bash
-git clone https://github.com/shreeharshazarthi/quantwarden.git
+git clone https://github.com/shree1071/quantwarden.git
 cd quantwarden
 
 # Install dependencies across all workspaces
@@ -337,24 +372,63 @@ The Web Dashboard features a Framer dark design canvas (`#090909`, `#141414`, `#
 
 ---
 
-## Real-World Benchmark Case Study: `airlinecabz.com`
+## Web API Reference
 
-During empirical testing against live mobility infrastructure, QuantWarden identified significant Harvest Now, Decrypt Later exposure across the perimeter:
+The web platform (and its Vercel serverless mirror) exposes:
 
-| Endpoint | Protocol | Cipher Suite / KEX | Verdict | Data at Risk |
-| :--- | :--- | :--- | :--- | :--- |
-| `https://www.airlinecabz.com/` | TLS 1.2 | ECDHE-RSA (P-256) | `[ ✕ WRONG ]` | Root traffic distribution |
-| `https://www.airlinecabz.com/book` | TLS 1.2 | ECDHE-RSA (P-256) | `[ ✕ WRONG ]` | Customer passenger manifests, ride itineraries, payment pre-auth tokens |
-| `https://www.airlinecabz.com/api/auth/sessions/current` | TLS 1.2 | ECDHE-RSA (P-256) | `[ ✕ WRONG ]` | Active JWT session tokens, authentication cookies |
-| `https://www.airlinecabz.com/api/auth/oauth/exchange` | TLS 1.2 | ECDHE-RSA (P-256) | `[ ✕ WRONG ]` | OAuth 2.0 authorization codes & client credentials |
-| `https://www.airlinecabz.com/api/ai/chat/completion` | TLS 1.2 | ECDHE-RSA (P-256) | `[ ✕ WRONG ]` | Conversational ride queries, corporate itinerary prompts |
-| `https://www.airlinecabz.com/km` | TLS 1.2 | ECDHE-RSA (P-256) | `[ ✕ WRONG ]` | Mileage-based corporate billing calculation formulas |
-| `https://www.airlinecabz.com/hr` | TLS 1.2 | ECDHE-RSA (P-256) | `[ ✕ WRONG ]` | Hourly rental tariff calculations & quote pricing engines |
-| `wss://driver.airlinecabz.com:8443/telemetry` | WSS | ECDHE-RSA (P-256) | `[ ✕ WRONG ]` | Live driver GPS coordinates, vehicle telemetry, active fare status |
-| `smtp://mail.airlinecabz.com:25` | STARTTLS | RSA 2048 | `[ ✕ WRONG ]` | Corporate travel confirmations, booking receipts, corporate invoices |
+| Endpoint | Purpose |
+| :--- | :--- |
+| `GET /api/probe?domain=<host>&ai=false` | Full perimeter scan: apex + leaf endpoints, per-leaf PQC verdicts, readiness score, CBOM, SARIF |
+| `GET /api/compare?domain=<host>` | Cross-engine verification: main probe vs independent lane, per-host agreement + evidence |
+| `GET /api/cbom?domain=<host>` | CycloneDX 1.6 Cryptography Bill of Materials download |
+| `GET /api/sarif?domain=<host>` | SARIF 2.1.0 download for GitHub Code Scanning |
 
-**Composite Quantum Readiness Score:** `34 / 100`  
-**Compliance Summary:** `0 CORRECT · 9 WRONG / VULNERABLE` (100% Exposure)
+Probes are cached for 60 s per domain. Set `ai=false` to skip the Gemini synthesis pass.
+
+---
+
+## Scoring Model
+
+The Quantum Readiness Score (0–100) is computed from the **real observed posture** of the scan — never from placeholders:
+
+- **Apex KEX**: PQC hybrid key exchange (`X25519MLKEM768` / `SecP256r1MLKEM768`) anchors the score; classical ECDHE/RSA deducts.
+- **Per-leaf compliance**: share of *reachable* leaves negotiating PQC. Unreachable leaves are excluded, not penalized as failures.
+- **Protocol floor**: TLS 1.2-only hosts score below TLS 1.3 classical hosts.
+- **Failed probes**: a scan that could not complete returns an error state. The UI shows "Probe did not complete" and no score — synthetic fallback numbers were removed so the dashboard can never paint a fabricated result.
+
+---
+
+## Verified Live Scans
+
+Representative production scans (executed against live infrastructure, output from `GET /api/probe`):
+
+### github.com — mixed posture under one apex (score 90)
+
+| Leaf | KEX Verdict | Note |
+| :--- | :--- | :--- |
+| `raw.github.com` | **PQC** (X25519MLKEM768) | independently verified by both lanes |
+| `docs.github.com` | **PQC** (X25519MLKEM768) | independently verified |
+| `github.com`, `www.github.com`, `api.github.com`, `gist.github.com`, `status.github.com` | Classical | HNDL exposure on edge/API traffic |
+| `admin.github.com` | Classical (prime256v1) | — |
+| `*.github.io`, `*.githubusercontent.com` | Unreachable from probe | greyed out, excluded |
+
+This is the flagship demonstration that per-leaf probing works: one apex, **two different postures**, caught in a single scan.
+
+### cloudflare.com — fully immunized edge (score 97)
+
+Apex and every probed leaf (`ns.`, `api.`, `auth.`) negotiate X25519MLKEM768. Cross-engine agreement: **4/4 hosts**.
+
+### nist.gov — immunized apex (score 97)
+
+Apex PQC-hybrid confirmed by both lanes; `login.nist.gov` classical; `demo.esvts.` / `auth.` leaves unreachable (excluded).
+
+### Cross-engine agreement summary (`GET /api/compare`)
+
+| Domain | Hosts checked | Agreed | Verdict |
+| :--- | :--- | :--- | :--- |
+| cloudflare.com | 4 | 4 | full |
+| github.com | 4 | 4 | full |
+| nist.gov | 2 | 1 | partial (1 uncorroborated) |
 
 ---
 
@@ -379,7 +453,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run QuantWarden PQC Gatekeeper
-        uses: shreeharshazarthi/quantwarden@v1
+        uses: shree1071/quantwarden@v1
         with:
           min-score: "70"
           fail-on: "high"
