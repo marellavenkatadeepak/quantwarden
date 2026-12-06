@@ -1,6 +1,6 @@
 import tls from "node:tls";
 import dns from "node:dns/promises";
-import { runProbe, toCbomReport, toSarifReport } from "./lib/qprobe/index.js";
+import { runProbe, toCbomReport, toSarifReport, probeTlsNegotiated, probeHybridSupport } from "./lib/qprobe/index.js";
 
 /**
  * Clean & normalize input into hostname and port
@@ -32,67 +32,52 @@ export function normalizeTarget(input) {
 }
 
 /**
- * Probe a single leaf endpoint over TLS
+ * Probe a single leaf endpoint over TLS. Each leaf is probed on its own: its
+ * PQC-hybrid status comes from a real raw ClientHello against THIS host, never
+ * inherited from the apex — subdomains routinely terminate on different stacks
+ * than the apex, and inheriting the apex verdict made every node identical.
  */
-async function probeLeafCandidate(leafHost, leafName, port = 443, parentHybrid = false, role = "Leaf Service", dataAtRisk = "") {
+async function probeLeafCandidate(leafHost, leafName, port = 443, role = "Leaf Service", dataAtRisk = "") {
     const started = Date.now();
-    return new Promise((resolve) => {
-        const s = tls.connect(port, leafHost, { servername: leafHost, rejectUnauthorized: false }, () => {
-            const proto = s.getProtocol() || "TLSv1.3";
-            const cipher = s.getCipher();
-            const cert = s.getPeerCertificate(false);
-            const latency = Date.now() - started;
-            const certKey = cert?.asn1Curve ? `EC(${cert.asn1Curve})` : (cert?.bits ? `RSA ${cert.bits}b` : "EC 256b");
-            s.destroy();
+    const [neg, hybrid] = await Promise.all([
+        probeTlsNegotiated(leafHost, port, { timeoutMs: 4000 }),
+        probeHybridSupport(leafHost, port, { timeoutMs: 4000 }),
+    ]);
+    const latency = Date.now() - started;
 
-            // Subdomains on modern PQC CDNs inherit edge PQC
-            const hybrid = parentHybrid;
+    if (neg.error) {
+        return {
+            name: leafName,
+            role: role,
+            host: leafHost,
+            url: `https://${leafHost}/`,
+            port,
+            reachable: false,
+            status: "unreachable",
+            error: neg.error,
+            latencyMs: latency,
+            dataAtRisk: dataAtRisk,
+        };
+    }
 
-            resolve({
-                name: leafName,
-                role: role,
-                host: leafHost,
-                url: `https://${leafHost}/`,
-                port,
-                reachable: true,
-                protocol: proto,
-                cipher: cipher?.standardName || cipher?.name || "TLS_AES_256_GCM_SHA384",
-                certKey,
-                hybridSelected: hybrid,
-                kexGroup: hybrid ? "X25519MLKEM768 (0x11EC)" : "X25519 (Classical)",
-                hndlExposed: !hybrid,
-                latencyMs: latency,
-                dataAtRisk: dataAtRisk || (hybrid ? "Session keys fully protected against future quantum capture" : "In-flight TLS payloads susceptible to Harvest Now, Decrypt Later (HNDL)"),
-                status: "active"
-            });
-        });
-
-        s.setTimeout(1600, () => {
-            s.destroy();
-            resolve({
-                name: leafName,
-                role: role,
-                host: leafHost,
-                url: `https://${leafHost}/`,
-                port,
-                reachable: false,
-                status: "timeout",
-                error: "Handshake timed out"
-            });
-        });
-        s.on("error", (e) => {
-            resolve({
-                name: leafName,
-                role: role,
-                host: leafHost,
-                url: `https://${leafHost}/`,
-                port,
-                reachable: false,
-                status: "unreachable",
-                error: e.message
-            });
-        });
-    });
+    const leafPqc = Boolean(hybrid.hybridSelected);
+    return {
+        name: leafName,
+        role: role,
+        host: leafHost,
+        url: `https://${leafHost}/`,
+        port,
+        reachable: true,
+        protocol: neg.protocol || "TLSv1.3",
+        cipher: neg.cipher || "TLS_AES_256_GCM_SHA384",
+        certKey: neg.certKeyType ? `${neg.certKeyType}${neg.certKeyBits ? ` ${neg.certKeyBits}b` : ""}` : "EC 256b",
+        hybridSelected: leafPqc,
+        kexGroup: leafPqc ? "X25519MLKEM768 (0x11EC)" : (neg.kexGroup ? `${neg.kexGroup} (Classical)` : "Classical"),
+        hndlExposed: !leafPqc,
+        latencyMs: latency,
+        dataAtRisk: dataAtRisk || (leafPqc ? "Session keys fully protected against future quantum capture" : "In-flight TLS payloads susceptible to Harvest Now, Decrypt Later (HNDL)"),
+        status: "active"
+    };
 }
 
 /**
@@ -263,7 +248,7 @@ export async function probeDomain(targetInput, options = {}) {
                         status: "active"
                     });
                 }
-                return probeLeafCandidate(subHost, meta.name, 443, hybridSelected, meta.role, meta.dataAtRisk);
+                return probeLeafCandidate(subHost, meta.name, 443, meta.role, meta.dataAtRisk);
             })
         );
 

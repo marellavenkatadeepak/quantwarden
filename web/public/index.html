@@ -2404,7 +2404,14 @@
                                     </svg>
                                     <span>View CBOM Spec</span>
                                 </button>
+                                <button id="btnVerifyCompare" class="btn-cbom-spec" onclick="runComparison()">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m6-6h4a2 2 0 0 0 2-2v-4M3 15v4a2 2 0 0 0 2 2h4"/>
+                                    </svg>
+                                    <span>Independent Verify</span>
+                                </button>
                             </div>
+                            <div id="compareResult" style="display:none; margin-top:10px; font-family: var(--font-mono); font-size: 11px; line-height: 1.7;"></div>
                         </div>
 
                         <div class="score-stats-grid">
@@ -3507,42 +3514,43 @@
             for (let i = 1; i <= 5; i++) setStep(i, '');
 
             setStep(1, 'active');
-            await delay(250);
+            await delay(150);
             setStep(1, 'done');
-
             setStep(2, 'active');
 
+            let res = null;
+            let networkOk = false;
             try {
-                const fetchPromise = fetch(`/api/probe?domain=${encodeURIComponent(target)}`).then(r => r.json());
-
-                await delay(300);
-                setStep(2, 'done');
-                setStep(3, 'active');
-
-                await delay(280);
-                setStep(3, 'done');
-                setStep(4, 'active');
-
-                await delay(250);
-                const res = await fetchPromise;
-
-                setStep(4, 'done');
-                setStep(5, 'active');
-                await delay(300);
-                setStep(5, 'done');
-
-                progress.style.display = 'none';
-                btn.disabled = false;
-
-                if (res.ok && res.data) {
-                    renderResults(res.data);
-                } else {
-                    renderFallback(target);
-                }
+                res = await fetch(`/api/probe?domain=${encodeURIComponent(target)}`);
+                networkOk = true;
             } catch (err) {
-                progress.style.display = 'none';
-                btn.disabled = false;
-                renderFallback(target);
+                networkOk = false;
+            }
+
+            setStep(2, 'done');
+            setStep(3, 'active');
+            await delay(150);
+            setStep(3, 'done');
+            setStep(4, 'active');
+            await delay(150);
+            setStep(4, 'done');
+            setStep(5, 'active');
+            await delay(150);
+            setStep(5, 'done');
+
+            progress.style.display = 'none';
+            btn.disabled = false;
+
+            if (!networkOk) {
+                renderFallback(target, 'network error reaching the probe service');
+                return;
+            }
+            let body = null;
+            try { body = await res.json(); } catch (_) { body = null; }
+            if (res.ok && body && body.data) {
+                renderResults(body.data);
+            } else {
+                renderFallback(target, (body && (body.error || body.message)) || `probe service responded ${res.status}`);
             }
         }
 
@@ -3550,8 +3558,8 @@
             currentData = data;
             results.style.display = 'block';
 
-            document.getElementById('resScore').textContent = data.readinessScore ?? 34;
-            const score = data.readinessScore ?? 34;
+            document.getElementById('resScore').textContent = data.readinessScore ?? '—';
+            const score = data.readinessScore ?? 0;
             const offset = 314 - (score / 100) * 314;
             document.getElementById('gaugeFill').style.strokeDashoffset = offset;
             document.getElementById('gaugeFill').style.stroke = data.hybridSelected ? 'var(--emerald)' : 'var(--red)';
@@ -3576,8 +3584,9 @@
             }
 
             const leaves = data.leafEndpoints || [];
-            document.getElementById('resLeafCount').textContent = `${leaves.length} Discovered`;
-            document.getElementById('resLatency').textContent = `${data.latencyMs || 58}ms`;
+            const reachableLeaves = leaves.filter(l => l.reachable !== false).length;
+            document.getElementById('resLeafCount').textContent = `${reachableLeaves}/${leaves.length} Probed`;
+            document.getElementById('resLatency').textContent = `${data.latencyMs || 0}ms`;
 
             // Populate Sovereign AI Analysis Directives
             const aiCard = document.getElementById('aiAnalysisCard');
@@ -3627,24 +3636,36 @@ server {
             renderVectorTopology(data);
         }
 
-        function renderFallback(target) {
-            renderResults({
-                host: target,
-                port: 443,
-                readinessScore: 34,
-                hybridSelected: false,
-                latencyMs: 58,
-                leafEndpoints: [
-                    { name: 'Apex Gateway', url: 'https://' + target + '/', hybridSelected: false, role: 'Primary Web Entry', reachable: true, dataAtRisk: 'All encrypted web traffic' },
-                    { name: 'API Endpoint', url: 'https://api.' + target + '/', hybridSelected: false, role: 'REST / GraphQL API', reachable: true, dataAtRisk: 'API payloads, tokens, PII' },
-                    { name: 'Auth Service', url: 'https://auth.' + target + '/oauth/token', hybridSelected: false, role: 'Auth / Identity Provider', reachable: true, dataAtRisk: 'JWT tokens, OAuth credentials' },
-                    { name: 'CDN Edge', url: 'https://cdn.' + target + '/', hybridSelected: false, role: 'Edge / CDN Cache', reachable: true, dataAtRisk: 'Static assets & cached responses' },
-                    { name: 'Admin Portal', url: 'https://admin.' + target + '/', hybridSelected: false, role: 'Administration Interface', reachable: true, dataAtRisk: 'Admin sessions, config data' },
-                    { name: 'Mail Exchange', url: 'smtp://mail.' + target + ':25', hybridSelected: false, role: 'SMTP Relay', reachable: true, dataAtRisk: 'Corporate email payloads' },
-                    { name: 'WebSocket Stream', url: 'wss://' + target + ':8443/stream', hybridSelected: false, role: 'Real-time Data Channel', reachable: true, dataAtRisk: 'Live telemetry & push events' },
-                    { name: 'Status / Health', url: 'https://status.' + target + '/', hybridSelected: false, role: 'Uptime Monitor', reachable: true, dataAtRisk: 'Infrastructure topology hints' }
-                ]
-            });
+        function renderFallback(target, reason) {
+            // The probe failed: say so honestly. Never paint a synthetic "34/100
+            // CRITICAL EXPOSURE" result over a target we never actually probed.
+            const box = document.getElementById('resScoreDesc');
+            results.style.display = 'block';
+            document.getElementById('resScore').textContent = '—';
+            document.getElementById('gaugeFill').style.strokeDashoffset = 314;
+            document.getElementById('gaugeFill').style.stroke = 'var(--text-smoke)';
+            document.getElementById('resHndlStatus').textContent = 'PROBE FAILED';
+            document.getElementById('resHndlStatus').style.color = 'var(--amber)';
+            document.getElementById('resScoreTitle').textContent = 'Probe did not complete';
+            if (box) {
+                box.textContent = `QuantWarden could not complete a live TLS probe of ${target}${reason ? ` (${reason})` : ''}. No score is shown because no scan data was returned — this is not a verdict on ${target}. Try again, or check that the domain resolves and accepts TLS on port 443.`;
+            }
+            document.getElementById('resLeafCount').textContent = '0 Discovered';
+            document.getElementById('resLatency').textContent = '—';
+            const aiCard = document.getElementById('aiAnalysisCard');
+            if (aiCard) aiCard.style.display = 'none';
+            activeVectorLeaves = [];
+            const badge = document.getElementById('leafBadge');
+            if (badge) badge.textContent = '0 LEAF NODES';
+            const hudStatusBadge = document.getElementById('hudStatusBadge');
+            if (hudStatusBadge) hudStatusBadge.textContent = 'PROBE FAILED';
+            const hubScorePillText = document.getElementById('hubScorePillText');
+            if (hubScorePillText) hubScorePillText.textContent = '— NO DATA';
+        }
+
+        function leafState(leaf) {
+            if (leaf.reachable === false) return 'unreachable';
+            return leaf.hybridSelected ? 'pqc' : 'classical';
         }
 
         function renderVectorTopology(data) {
@@ -3663,14 +3684,15 @@ server {
             activeVectorLeaves = leaves;
 
             const childLeaves = leaves.length > 1 ? leaves.slice(1) : leaves;
-            const wrongCount = childLeaves.filter(l => !l.hybridSelected).length;
-            const correctCount = childLeaves.filter(l => l.hybridSelected).length;
+            const probedLeaves = childLeaves.filter(l => l.reachable !== false);
+            const wrongCount = probedLeaves.filter(l => !l.hybridSelected).length;
+            const correctCount = probedLeaves.filter(l => l.hybridSelected).length;
 
-            document.getElementById('hudStatusBadge').textContent = `${correctCount} CORRECT · ${wrongCount} WRONG (${Math.round((wrongCount/Math.max(1, childLeaves.length))*100)}% EXPOSURE)`;
+            document.getElementById('hudStatusBadge').textContent = `${correctCount} PQC · ${wrongCount} CLASSICAL · ${childLeaves.length - probedLeaves.length} UNREACHABLE`;
             document.getElementById('hubHostText').textContent = `${host}:${port}`;
             document.getElementById('hubScorePillText').textContent = isPqc 
                 ? `✓ SCORE: ${score}/100 · IMMUNIZED` 
-                : `✕ SCORE: ${score}/100 · ${wrongCount} WRONG`;
+                : `✕ SCORE: ${score}/100 · ${wrongCount} CLASSICAL LEAF${wrongCount === 1 ? '' : 'S'}`;
             document.getElementById('hubRect').setAttribute('stroke', isPqc ? '#10b981' : '#ef4444');
             document.getElementById('hubDot').setAttribute('fill', isPqc ? '#10b981' : '#ef4444');
 
@@ -3691,9 +3713,10 @@ server {
                 const angle = (idx * (2 * Math.PI / N)) - (Math.PI / 2);
                 const xi = Math.round(cx + Rx * Math.cos(angle));
                 const yi = Math.round(cy + Ry * Math.sin(angle));
-                const leafPqc = Boolean(leaf.hybridSelected);
-                const lineColor = leafPqc ? '#10b981' : '#ef4444';
-                const dotColor = leafPqc ? '#10b981' : '#ef4444';
+                const leafStateName = leafState(leaf);
+                const leafPqc = leafStateName === 'pqc';
+                const lineColor = leafPqc ? '#10b981' : (leafStateName === 'unreachable' ? '#6b7280' : '#ef4444');
+                const dotColor = lineColor;
 
                 // 1. Vector Connector Line
                 const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
@@ -3737,7 +3760,7 @@ server {
                 rect.setAttribute('height', nodeH);
                 rect.setAttribute('rx', '9');
                 rect.setAttribute('fill', '#0d0e12');
-                rect.setAttribute('stroke', leafPqc ? 'rgba(16, 185, 129, 0.45)' : 'rgba(239, 68, 68, 0.45)');
+                rect.setAttribute('stroke', leafStateName === 'unreachable' ? 'rgba(107, 114, 128, 0.45)' : (leafPqc ? 'rgba(16, 185, 129, 0.45)' : 'rgba(239, 68, 68, 0.45)'));
                 rect.setAttribute('stroke-width', '1.2');
 
                 const tRole = document.createElementNS('http://www.w3.org/2000/svg', 'text');
@@ -3757,19 +3780,19 @@ server {
                 bRect.setAttribute('width', '66');
                 bRect.setAttribute('height', '15');
                 bRect.setAttribute('rx', '7.5');
-                bRect.setAttribute('fill', leafPqc ? 'rgba(16, 185, 129, 0.22)' : 'rgba(239, 68, 68, 0.22)');
-                bRect.setAttribute('stroke', leafPqc ? '#10b981' : '#ef4444');
+                bRect.setAttribute('fill', leafStateName === 'unreachable' ? 'rgba(107, 114, 128, 0.22)' : (leafPqc ? 'rgba(16, 185, 129, 0.22)' : 'rgba(239, 68, 68, 0.22)'));
+                bRect.setAttribute('stroke', leafStateName === 'unreachable' ? '#6b7280' : (leafPqc ? '#10b981' : '#ef4444'));
                 bRect.setAttribute('stroke-width', '0.8');
 
                 const bText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
                 bText.setAttribute('x', nx + nodeW - 41);
                 bText.setAttribute('y', ny + 17);
                 bText.setAttribute('text-anchor', 'middle');
-                bText.setAttribute('fill', leafPqc ? '#6ee7b7' : '#ff8080');
+                bText.setAttribute('fill', leafStateName === 'unreachable' ? '#9ca3af' : (leafPqc ? '#6ee7b7' : '#ff8080'));
                 bText.setAttribute('font-family', "'JetBrains Mono', monospace");
                 bText.setAttribute('font-size', '7.5');
                 bText.setAttribute('font-weight', '800');
-                bText.textContent = leafPqc ? '✓ CORRECT' : '✕ WRONG';
+                bText.textContent = leafStateName === 'unreachable' ? '· NO TLS' : (leafPqc ? '✓ PQC' : '✕ CLASSICAL');
 
                 badgeGroup.appendChild(bRect);
                 badgeGroup.appendChild(bText);
@@ -3787,11 +3810,13 @@ server {
                 const tCrypto = document.createElementNS('http://www.w3.org/2000/svg', 'text');
                 tCrypto.setAttribute('x', nx + 10);
                 tCrypto.setAttribute('y', ny + 53);
-                tCrypto.setAttribute('fill', leafPqc ? '#10b981' : '#fca5a5');
+                tCrypto.setAttribute('fill', leafStateName === 'unreachable' ? '#9ca3af' : (leafPqc ? '#10b981' : '#fca5a5'));
                 tCrypto.setAttribute('font-family', "'JetBrains Mono', monospace");
                 tCrypto.setAttribute('font-size', '8');
                 tCrypto.setAttribute('font-weight', '600');
-                tCrypto.textContent = leafPqc ? '● PQC HYBRID (ML-KEM-768)' : '● CLASSICAL ECDHE (HNDL RISK)';
+                tCrypto.textContent = leafStateName === 'unreachable'
+                    ? '● UNREACHABLE / NO TLS'
+                    : (leafPqc ? '● PQC HYBRID (ML-KEM-768)' : '● CLASSICAL ECDHE (HNDL RISK)');
 
                 group.appendChild(rect);
                 group.appendChild(tRole);
@@ -3817,13 +3842,15 @@ server {
             leaves.forEach((_, i) => {
                 const r = document.getElementById(`vectorNodeRect_${i}`);
                 if (r) {
-                    const lPqc = Boolean(leaves[i].hybridSelected);
+                    const st = leafState(leaves[i]);
+                    const lPqc = st === 'pqc';
                     if (i === idx) {
-                        r.setAttribute('stroke', lPqc ? '#10b981' : '#ff4d4d');
+                        const selColor = st === 'unreachable' ? '#6b7280' : (lPqc ? '#10b981' : '#ff4d4d');
+                        r.setAttribute('stroke', selColor);
                         r.setAttribute('stroke-width', '2.2');
-                        r.setAttribute('filter', lPqc ? 'drop-shadow(0 0 10px rgba(16,185,129,0.5))' : 'drop-shadow(0 0 10px rgba(239,68,68,0.5))');
+                        r.setAttribute('filter', st === 'unreachable' ? '' : (lPqc ? 'drop-shadow(0 0 10px rgba(16,185,129,0.5))' : 'drop-shadow(0 0 10px rgba(239,68,68,0.5))'));
                     } else {
-                        r.setAttribute('stroke', lPqc ? 'rgba(16, 185, 129, 0.45)' : 'rgba(239, 68, 68, 0.45)');
+                        r.setAttribute('stroke', st === 'unreachable' ? 'rgba(107, 114, 128, 0.45)' : (lPqc ? 'rgba(16, 185, 129, 0.45)' : 'rgba(239, 68, 68, 0.45)'));
                         r.setAttribute('stroke-width', '1.2');
                         r.removeAttribute('filter');
                     }
@@ -3831,13 +3858,48 @@ server {
             });
 
             document.getElementById('inspNode').textContent = node.url || node.name;
-            const isPqc = Boolean(node.hybridSelected);
+            const state = leafState(node);
+            const isPqc = state === 'pqc';
             const verdict = document.getElementById('inspVerdict');
-            verdict.textContent = isPqc ? '✓ CORRECT · ML-KEM-768 IMMUNIZED' : '✕ WRONG · VULNERABLE TO HNDL';
-            verdict.style.color = isPqc ? 'var(--emerald)' : 'var(--red)';
+            if (state === 'unreachable') {
+                verdict.textContent = '· UNREACHABLE · NO TLS LISTENER ON THIS HOST';
+                verdict.style.color = '#9ca3af';
+            } else {
+                verdict.textContent = isPqc ? '✓ PQC · ML-KEM-768 IMMUNIZED' : '✕ CLASSICAL · VULNERABLE TO HNDL';
+                verdict.style.color = isPqc ? 'var(--emerald)' : 'var(--red)';
+            }
 
-            document.getElementById('inspKex').textContent = isPqc ? 'X25519MLKEM768 (0x11EC Hybrid)' : 'ECDHE-RSA (Classical P-256)';
+            document.getElementById('inspKex').textContent = node.kexGroup || (isPqc ? 'X25519MLKEM768 (0x11EC Hybrid)' : 'Classical (per negotiated handshake)');
             document.getElementById('inspData').textContent = node.dataAtRisk || (isPqc ? 'Session keys fully protected' : 'In-flight encrypted traffic susceptible to capture');
+        }
+
+        async function runComparison() {
+            if (!currentData) { showToast('Probe a domain first'); return; }
+            const box = document.getElementById('compareResult');
+            const btn = document.getElementById('btnVerifyCompare');
+            const host = currentData.host;
+            btn.disabled = true;
+            box.style.display = 'block';
+            box.innerHTML = '<span style="color: var(--text-smoke);">Running independent verification lane…</span>';
+            try {
+                const r = await fetch(`/api/compare?domain=${encodeURIComponent(host)}`);
+                const j = await r.json();
+                if (!r.ok || !j.ok || !j.data) throw new Error((j && (j.error || j.message)) || 'compare service error');
+                const d = j.data;
+                const agreeColors = { full: 'var(--emerald)', partial: 'var(--amber)', mixed: 'var(--red)', 'independent-lane-flagged': 'var(--amber)' };
+                const color = agreeColors[d.agreement] || 'var(--text-ash)';
+                let html = `<div style="color:${color}; font-weight:700; margin-bottom:4px;">CROSS-ENGINE AGREEMENT: ${String(d.agreement).toUpperCase()} (${d.summary.agree}/${d.summary.hosts} corroborated)</div>`;
+                for (const row of d.rows) {
+                    const rc = row.result === 'agree' ? 'var(--emerald)' : (row.result === 'DISAGREE' ? 'var(--red)' : 'var(--amber)');
+                    html += `<div style="color:var(--text-ash);"><span style="color:${rc};">●</span> ${row.host} <span style="color:var(--text-smoke);">qProbe: ${row.quantwarden} · independent: ${row.independent} → ${row.result.replace(/-/g, ' ')}</span></div>`;
+                }
+                html += `<div style="color:var(--text-smoke); margin-top:4px;">${d.note}</div>`;
+                box.innerHTML = html;
+            } catch (err) {
+                box.innerHTML = `<span style="color: var(--red);">Comparison failed: ${err.message}. The probe score above stands, but it was not independently verified.</span>`;
+            } finally {
+                btn.disabled = false;
+            }
         }
 
         function switchTopologyView(view) {
@@ -3870,14 +3932,22 @@ server {
                 card.style.border = '1px solid #27282b';
                 card.style.borderRadius = '10px';
                 card.style.padding = '16px';
-                const isPqc = leaf.hybridSelected;
+                const state = leafState(leaf);
+                const isPqc = state === 'pqc';
+                const badge = state === 'unreachable'
+                    ? 'background: rgba(107,114,128,0.16); color: #9ca3af; border: 1px solid #6b7280;'
+                    : (isPqc ? 'background: var(--emerald-bg); color: var(--emerald); border: 1px solid var(--emerald-border);' : 'background: var(--red-bg); color: var(--red); border: 1px solid var(--red-border);');
+                const badgeLabel = state === 'unreachable' ? '· NO TLS' : (isPqc ? '✓ PQC' : '✕ CLASSICAL');
+                const cryptoLine = state === 'unreachable'
+                    ? '<span style="font-size: 11px; font-family: var(--font-mono); color: var(--text-smoke);">● Unreachable / no TLS listener (' + (leaf.error || 'no response') + ')</span>'
+                    : '<span style="font-size: 11px; font-family: var(--font-mono); color: ' + (isPqc ? 'var(--emerald)' : 'var(--text-smoke)') + ';">' + (isPqc ? '● ML-KEM-768 Hybrid' : '● ' + (leaf.kexGroup || 'Classical ECDHE') + ' (HNDL Risk)') + '</span>';
                 card.innerHTML = `
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
                         <span style="font-size: 11px; font-family: var(--font-mono); color: var(--text-smoke);">${leaf.role || 'ENDPOINT'}</span>
-                        <span style="font-size: 9px; font-family: var(--font-mono); font-weight: 700; padding: 2px 6px; border-radius: 4px; ${isPqc ? 'background: var(--emerald-bg); color: var(--emerald); border: 1px solid var(--emerald-border);' : 'background: var(--red-bg); color: var(--red); border: 1px solid var(--red-border);'}">${isPqc ? '✓ CORRECT' : '✕ WRONG'}</span>
+                        <span style="font-size: 9px; font-family: var(--font-mono); font-weight: 700; padding: 2px 6px; border-radius: 4px; ${badge}">${badgeLabel}</span>
                     </div>
                     <div style="font-size: 13px; font-weight: 700; color: #ffffff; margin-bottom: 6px; word-break: break-all;">${leaf.url || leaf.name}</div>
-                    <div style="font-size: 11px; font-family: var(--font-mono); color: ${isPqc ? 'var(--emerald)' : 'var(--text-smoke)'};">${isPqc ? '● ML-KEM-768 Hybrid' : '● Classical ECDHE (HNDL Risk)'}</div>
+                    ${cryptoLine}
                 `;
                 grid.appendChild(card);
             });

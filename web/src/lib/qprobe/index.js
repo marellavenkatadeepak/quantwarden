@@ -6,6 +6,7 @@ import { probeSmtpStartTls } from "./smtp.js";
 import { probeLineStartTls, IMAP_DIALOG, POP3_DIALOG } from "./starttls.js";
 import { probePostgresSsl } from "./postgres.js";
 import { classifyTls, classifySsh } from "./classify.js";
+export { probeTlsNegotiated, probeHybridSupport } from "./tls.js";
 export { parseTarget, TargetError } from "./target.js";
 export { authorizeTargets, parseOwnedHosts, AttestationError, } from "./attest.js";
 export { PQ_SSH_KEX } from "./ssh.js";

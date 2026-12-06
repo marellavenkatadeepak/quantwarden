@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { probeDomain } from "./probe-engine.js";
 import { generateDomainAnalysis } from "./ai-engine.js";
+import { compareAgainstIndependentEngine } from "./compare.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
@@ -98,6 +99,28 @@ export async function handleRequest(req, res) {
 
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ ok: true, data: payload }));
+        } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+        }
+        return;
+    }
+
+    // API: /api/compare?domain=...  — main probe vs independent verification lane
+    if (pathname === "/api/compare") {
+        const domain = reqUrl.searchParams.get("domain");
+        if (!domain) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: "Missing required 'domain' parameter." }));
+            return;
+        }
+        try {
+            const cmp = await compareAgainstIndependentEngine(domain, {
+                ai: false,
+                port: parseInt(reqUrl.searchParams.get("port") || "443", 10)
+            });
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: true, data: cmp }));
         } catch (err) {
             res.writeHead(500, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));

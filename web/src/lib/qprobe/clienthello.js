@@ -97,15 +97,18 @@ export function buildClientHello(opts) {
     // only via a HelloRetryRequest). For X25519MLKEM768 the client share is
     // `ML-KEM-768.ek (1184) || X25519.pk (32)` (draft-ietf-tls-ecdhe-mlkem). We never
     // complete the handshake, so the ML-KEM secret is neither computed nor needed.
-    void keyShareGroup; // retained for API compat; the share set is now fixed
+    // When keyShareGroup is X25519MLKEM768 only the hybrid share is offered — a
+    // PQ-only probe used by the independent comparison lane.
     const x25519Pub = x25519RawPublic();
     const hybridShareVal = Buffer.concat([wellFormedMlKem768Ek(), x25519Pub]);
-    const shareEntries = Buffer.concat([
-        u16(GROUP_X25519MLKEM768),
-        withLen(2, hybridShareVal),
-        u16(GROUP_X25519),
-        withLen(2, x25519Pub),
-    ]);
+    const shareEntries = keyShareGroup === GROUP_X25519MLKEM768
+        ? Buffer.concat([u16(GROUP_X25519MLKEM768), withLen(2, hybridShareVal)])
+        : Buffer.concat([
+            u16(GROUP_X25519MLKEM768),
+            withLen(2, hybridShareVal),
+            u16(GROUP_X25519),
+            withLen(2, x25519Pub),
+        ]);
     extensions.push(ext(EXT_KEY_SHARE, withLen(2, shareEntries)));
     const cipherSuites = Buffer.concat([u16(0x1301), u16(0x1302), u16(0x1303)]);
     const helloBody = Buffer.concat([
