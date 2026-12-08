@@ -46,12 +46,15 @@
   - [8. VS Code Extension](#8-vs-code-extension)
 - [Repository Structure (Monorepo)](#repository-structure-monorepo)
 - [Quick Start](#quick-start)
-- [CLI Command Reference](#cli-command-reference)
+- [Environment & Configuration Parameters](#environment--configuration-parameters)
+- [CLI Command & Parameter Reference](#cli-command--parameter-reference)
 - [Web Dashboard Sentinel](#web-dashboard-sentinel)
 - [Web API Reference](#web-api-reference)
-- [Scoring Model](#scoring-model)
+- [Scoring & Probe Engine Parameters](#scoring--probe-engine-parameters)
 - [Verified Live Scans](#verified-live-scans)
 - [GitHub Actions Integration](#github-actions-integration)
+- [VS Code Extension Parameters](#vs-code-extension-parameters)
+- [Core Engine Config Files (`quantakrypto.config.json` & `hndl.yml`)](#core-engine-config-files-quantakryptoconfigjson--hndlyml)
 - [Cryptographic Standards Reference](#cryptographic-standards-reference)
 - [License](#license)
 
@@ -258,7 +261,7 @@ quantwarden/
 Clone the repository and install dependencies:
 
 ```bash
-git clone https://github.com/shree1071/quantwarden.git
+git clone https://github.com/marellavenkatadeepak/quantwarden.git
 cd quantwarden
 
 # Install dependencies across all workspaces
@@ -276,7 +279,63 @@ Now `quantwarden` and `quantguard` are available globally in your terminal.
 
 ---
 
-## CLI Command Reference
+## Environment & Configuration Parameters
+
+Configure runtime behavior via environment variables (see `.env.example`):
+
+| Variable | Required | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `GEMINI_API_KEY` | No | `""` | Google Gemini API key used by `@google/genai` (`gemini-3.8-flash` / `gemini-2.5-flash`) for AI threat modeling. If omitted or offline, QuantWarden automatically falls back to its embedded Sovereign PQC Intelligence engine. |
+| `PORT` | No | `3000` | HTTP port for the local Web Dashboard server (`web/src/server.js`). Overridden by `--port` when passed via CLI. |
+| `NODE_ENV` | No | `development` | Node.js runtime environment (`production` or `development`). |
+
+---
+
+## CLI Command & Parameter Reference
+
+Both `quantwarden` and `quantguard` binaries expose identical commands:
+
+```bash
+quantwarden <command> [target] [options]
+```
+
+> If `<command>` is omitted and a path is passed directly (`quantwarden ./src`), the CLI runs `scan` on that path.
+
+### Global Flags
+
+| Flag | Alias | Description |
+| :--- | :--- | :--- |
+| `--help` | `-h` | Print CLI usage, commands, options, and examples. |
+| `--version` | `-v` | Print CLI version (`quantguard 1.0.0 (Sovereign PQC Platform)`). |
+
+### Command Matrix & Parameters
+
+| Command | Aliases | Positional Target | Supported Options | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `scan` | *(default)* | `[path]` (default: `.`) | `--format`, `--out` | Audit source code & configs for quantum-vulnerable cryptography. |
+| `probe` | `scan-domain` | `[domain]` (default: `cloudflare.com`) | `--domain`, `--port`, `--format`, `--out`, `--no-ai` | Probe a live host for TLS 1.3 `X25519MLKEM768` (`0x11EC`) hybrid KEX & HNDL posture. |
+| `remediate` | `fix` | `[path]` (default: `.`) | `--mode`, `--apply` | Generate unified diffs or apply automated NIST FIPS 203/204 patches in place. |
+| `cbom` | — | `[path]` (default: `.`) | `--out` | Export a CERT-In / NIST compliant CycloneDX 1.6 CBOM JSON document. |
+| `gate` | `ci` | `[path]` (default: `.`) | `--min-score`, `--fail-on`, `--sarif` | Enforce CI/CD readiness thresholds (exits with code `1` on failure). |
+| `explain` | `ai` | `[path]` (default: `.`) | — | Run Gemini / Sovereign AI architectural threat analysis for every finding. |
+| `proxy` | — | `[path]` (default: `.`) | `--mode`, `--apply` | Harden Nginx / Caddy TLS configurations with post-quantum hybrid curve groups. |
+| `web` | `ui` | — | `--port` | Start the local Web Dashboard & REST API server. |
+| `init-ci` | `ci-setup` | — | — | Scaffold a GitHub Actions PQC Quality Gate workflow into `.github/workflows/`. |
+
+### Detailed CLI Options Reference
+
+| Option | Commands | Type / Allowed Values | Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `--format <type>` | `scan`, `probe` | `table`, `json`, `sarif`, `cbom` | `table` | Output format. `table` renders the terminal UI; `json`, `sarif`, and `cbom` emit structured JSON. |
+| `--out <file>` | `scan`, `probe`, `cbom` | File path string | `stdout` (`quantguard-cbom.json` for `cbom`) | Write report output to the specified file path. |
+| `--domain <host>` | `probe` | Hostname (or `host:port`) | `cloudflare.com` (if positional omitted) | Explicit target domain when not passed as the positional argument. |
+| `--port <number>` | `probe`, `web` | Integer TCP port (`1–65535`) | `443` (`probe`), `3000` (`web`) | Target port for live endpoint probing or listening port for the web dashboard. |
+| `--no-ai` | `probe` | Boolean flag | `false` | Skip the Google Gemini AI analysis pass during domain probing. |
+| `--mode <type>` | `remediate`, `proxy` | `diff`, `apply` | `diff` | `diff` previews unified diffs without touching disk; `apply` writes patches in place. |
+| `--apply` | `remediate`, `proxy` | Boolean flag | `false` | Shorthand for `--mode apply`. Creates a `.bak` backup alongside each modified file. |
+| `--min-score <num>` | `gate` | Integer (`0–100`) | `70` | Minimum Quantum Readiness Score required to pass the CI gate. |
+| `--fail-on <sev>` | `gate` | `critical`, `high` *(accepted: `medium`, `low`)* | `high` | Fail the CI gate when findings at or above this severity are present (`critical` checks critical findings; `high` checks critical + high findings). |
+| `--sarif <file>` | `gate` | File path string | *(none)* | Export OASIS SARIF 2.1.0 results to the specified file during the gate run. |
 
 ### 1. Probe a Live Domain for PQC Handshake
 
@@ -374,27 +433,76 @@ The Web Dashboard features a Framer dark design canvas (`#090909`, `#141414`, `#
 
 ## Web API Reference
 
-The web platform (and its Vercel serverless mirror) exposes:
+The web platform (`web/src/server.js`) and its Vercel serverless mirror (`api/*.js`) expose the following HTTP endpoints with CORS enabled (`GET`, `POST`, `OPTIONS`):
 
-| Endpoint | Purpose |
-| :--- | :--- |
-| `GET /api/probe?domain=<host>&ai=false` | Full perimeter scan: apex + leaf endpoints, per-leaf PQC verdicts, readiness score, CBOM, SARIF |
-| `GET /api/compare?domain=<host>` | Cross-engine verification: main probe vs independent lane, per-host agreement + evidence |
-| `GET /api/cbom?domain=<host>` | CycloneDX 1.6 Cryptography Bill of Materials download |
-| `GET /api/sarif?domain=<host>` | SARIF 2.1.0 download for GitHub Code Scanning |
+| Endpoint | Methods | Purpose |
+| :--- | :--- | :--- |
+| `/api/health` | `GET` | Service health check returning engine metadata, active PQC standards, and process uptime (local server). |
+| `/api/probe` | `GET`, `POST` | Full perimeter scan: apex + discovered leaf endpoints, per-leaf PQC verdicts, readiness score, CBOM, SARIF, and optional AI synthesis. |
+| `/api/compare` | `GET`, `POST` | Cross-engine verification: runs main qProbe lane vs. independent PQ-first lane and returns per-host agreement + evidence. |
+| `/api/cbom` | `GET` | Downloads CycloneDX 1.6 Cryptography Bill of Materials as `<domain>-cbom.json` (local server). |
+| `/api/sarif` | `GET` | Downloads OASIS SARIF 2.1.0 report as `<domain>.sarif` (local server). |
 
-Probes are cached for 60 s per domain. Set `ai=false` to skip the Gemini synthesis pass.
+### Endpoint Parameters
+
+#### `GET / POST /api/probe`
+
+| Parameter | Location | Type / Values | Required | Default | Description |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `domain` | Query (`GET`) or JSON Body (`POST`) | Hostname, URL, or `host:port` | **Yes** | — | Target domain to probe. Alias: `target`. |
+| `port` | Query (`GET`) or JSON Body (`POST`) | Integer (`1–65535`) | No | `443` | Target TCP port if not embedded in `domain`. |
+| `mode` | Query (`GET`) or JSON Body (`POST`) | `auto`, `tls`, `ssh`, `smtp`, `imap`, `pop3`, `postgres` | No | `auto` | Protocol probe mode. `auto` selects `ssh` (`22`), `smtp` (`25`/`587`), `imap` (`143`), `pop3` (`110`), `postgres` (`5432`), or `tls` otherwise. |
+| `ai` | Query (`GET`) or JSON Body (`POST`) | `"false"` / `false` (or omit) | No | `true` | Set to `false` (`?ai=false` or `{"ai": false}`) to skip the Gemini AI threat-analysis pass. |
+
+> **Response Caching:** The local server (`web/src/server.js`) caches `/api/probe` responses for **60 seconds** (`60000 ms`) keyed by `${domain}:${port}:${mode}` and returns `"cached": true` on cache hits.
+
+#### `GET / POST /api/compare`
+
+| Parameter | Location | Type | Required | Default | Description |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `domain` | Query (`GET`) or JSON Body (`POST`, Vercel) | Hostname or URL | **Yes** | — | Target domain to cross-verify across both TLS probing lanes. Alias: `target` (Vercel `/api/compare`). |
+| `port` | Query (`GET`, local server) | Integer (`1–65535`) | No | `443` | Target TCP port for both probing lanes. |
+
+#### `GET /api/cbom` & `GET /api/sarif`
+
+| Parameter | Location | Type | Required | Default | Description |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `domain` | Query (`GET`) | Hostname or URL | **Yes** | — | Target domain to probe and export (`Content-Disposition: attachment`). |
 
 ---
 
-## Scoring Model
+## Scoring & Probe Engine Parameters
 
-The Quantum Readiness Score (0–100) is computed from the **real observed posture** of the scan — never from placeholders:
+### Quantum Readiness Score (`0–100`)
 
-- **Apex KEX**: PQC hybrid key exchange (`X25519MLKEM768` / `SecP256r1MLKEM768`) anchors the score; classical ECDHE/RSA deducts.
-- **Per-leaf compliance**: share of *reachable* leaves negotiating PQC. Unreachable leaves are excluded, not penalized as failures.
-- **Protocol floor**: TLS 1.2-only hosts score below TLS 1.3 classical hosts.
-- **Failed probes**: a scan that could not complete returns an error state. The UI shows "Probe did not complete" and no score — synthetic fallback numbers were removed so the dashboard can never paint a fabricated result.
+The Quantum Readiness Score is computed from real observed findings (`packages/core/dist/inventory.js` & `web/src/probe-engine.js`) — never from placeholders:
+
+- **Codebase Scoring Formula**: `Math.round(100 * Math.exp(-penalty / SCORE_SCALE))` clamped to `[0, 100]`, where `SCORE_SCALE = 100`.
+- **Severity Base Weights (`SEVERITY_WEIGHT`)**:
+  - `critical`: `30`
+  - `high`: `18`
+  - `medium`: `8`
+  - `low`: `3`
+  - `info`: `1`
+- **Diminishing Returns**: Each Nth finding of the same severity adds `weight / Math.sqrt(N)` so a single critical hit moves the score significantly without immediately pinning large repositories to `0`.
+- **Test / Fixture Discount (`TEST_PATH_WEIGHT`)**: Findings in test, fixture, example, mock, or documentation paths (`tests/`, `__tests__/`, `*.test.*`, `*.spec.*`, `*.md`, etc.) count in full toward inventory totals but carry `0.15x` penalty weight in the readiness score.
+- **Live Perimeter Posture**:
+  - **Apex KEX**: PQC hybrid key exchange (`X25519MLKEM768` / `0x11EC` or `SecP256r1MLKEM768` / `0x11EB`) anchors the score; classical ECDHE/RSA deducts.
+  - **Per-leaf compliance**: Share of *reachable* leaves negotiating PQC. Unreachable leaves are marked `[ ○ NO TLS ]` and excluded from scoring, never penalized as failures.
+  - **Protocol floor**: TLS 1.2-only hosts score below TLS 1.3 classical hosts.
+  - **Failed probes**: Unreachable or failed apex scans return an error state (`status: "error"`) with no synthetic fallback score.
+
+### Live Probe & Discovery Bounds
+
+| Parameter | Value | Scope / Behavior |
+| :--- | :--- | :--- |
+| `timeoutMs` (Primary / Independent) | `8000 ms` | Socket/probe timeout for apex TLS handshake and independent verification lane. |
+| `timeoutMs` (Leaf probe) | `4000 ms` | Parallel `probeTlsNegotiated` + `probeHybridSupport` timeout per discovered leaf endpoint. |
+| `certMeta` timeout | `3000 ms` | Timeout for harvesting Subject Alternative Names (SANs), issuer, and validity window. |
+| `idleMs` / `hardMs` (Independent lane) | `900 ms` / `6000 ms` | Stream quiet settle window and hard socket read limit during ServerHello/HRR parsing. |
+| `leafDiscoveryCap` | `10` endpoints | Maximum apex + SAN + MX + dictionary-discovered endpoints probed per scan. |
+| `compareLeafCap` | `3` reachable leaves | Maximum reachable leaves cross-checked alongside the apex in `/api/compare`. |
+| `scanCache` TTL | `60000 ms` (`60 s`) | In-memory cache TTL per `domain:port:mode` on local `web/src/server.js`. |
 
 ---
 
@@ -434,7 +542,7 @@ Apex PQC-hybrid confirmed by both lanes; `login.nist.gov` classical; `demo.esvts
 
 ## GitHub Actions Integration
 
-Add QuantWarden directly into your repository's CI pipeline using `.github/workflows/quantwarden.yml`:
+Add QuantWarden directly into your repository's CI pipeline using `.github/workflows/quantwarden-gate.yml`:
 
 ```yaml
 name: QuantWarden PQC Security Gate
@@ -453,16 +561,91 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run QuantWarden PQC Gatekeeper
-        uses: shree1071/quantwarden@v1
+        uses: marellavenkatadeepak/quantwarden@v1
         with:
+          path: "."
           min-score: "70"
           fail-on: "high"
           sarif-file: "quantwarden.sarif"
-          cbom-file: "cbom.json"
+          cbom-file: "quantwarden-cbom.json"
           probe-domain: "api.yourdomain.com"
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
 ```
+
+### Action Inputs (`action.yml`)
+
+| Input | Required | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `path` | No | `"."` | Directory or file to scan for cryptographic vulnerabilities. |
+| `min-score` | No | `"70"` | Minimum acceptable Post-Quantum Readiness Score (`0–100`) before breaking the build. |
+| `fail-on` | No | `"high"` | Minimum vulnerability severity threshold to break CI (`critical`, `high`, or `medium`). |
+| `sarif-file` | No | `"quantwarden.sarif"` | File path to save the SARIF 2.1.0 security report. |
+| `cbom-file` | No | `"quantwarden-cbom.json"` | File path to save the CycloneDX 1.6 Cryptographic Bill of Materials (CBOM). |
+| `probe-domain` | No | `""` | Optional live domain/endpoint to probe for `X25519MLKEM768` TLS hybrid readiness. |
+| `gemini-api-key` | No | `""` | Optional Google Gemini API key for automated AI architectural threat analysis. |
+
+### Action Outputs (`action.yml`)
+
+| Output | Description |
+| :--- | :--- |
+| `readiness-score` | Calculated Post-Quantum Cryptography Readiness Score (`0–100`). |
+| `hndl-count` | Total number of Harvest Now, Decrypt Later (HNDL) intercept exposures detected. |
+| `gate-status` | Quality gate verdict: `PASSED` or `FAILED`. |
+| `sarif-path` | Absolute path to the generated SARIF report. |
+| `cbom-path` | Absolute path to the generated CycloneDX 1.6 CBOM. |
+
+---
+
+## VS Code Extension Parameters
+
+The VS Code extension (`extension/package.json`) contributes the following settings and commands:
+
+### Extension Settings
+
+| Setting | Type | Allowed Values | Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `quantguard.enableRealtimeScanning` | `boolean` | `true`, `false` | `true` | Enable real-time scanning of active files on open and save. |
+| `quantguard.severityThreshold` | `string` | `info`, `low`, `medium`, `high`, `critical` | `high` | Minimum severity of findings to highlight with editor diagnostics. |
+| `quantguard.standardsProfile` | `string` | `nist`, `cnsa-2.0`, `cert-in` | `nist` | Compliance standards profile for migration recommendations. |
+
+### Extension Commands
+
+| Command ID | Title |
+| :--- | :--- |
+| `quantguard.showPosture` | Open Quantum Readiness Posture Dashboard |
+| `quantguard.scanWorkspace` | Scan Workspace for PQC Vulnerabilities |
+| `quantguard.scanActiveFile` | Scan Current File for Quantum Readiness |
+| `quantguard.exportCBOM` | Export CERT-In Compliant CBOM (CycloneDX 1.6) |
+| `quantguard.remediateWorkspace` | Autonomously Remediate Legacy Cryptography (NIST FIPS 203/204) |
+
+---
+
+## Core Engine Config Files (`quantakrypto.config.json` & `hndl.yml`)
+
+The underlying `@quantakrypto/core` engine supports optional declarative configuration files at the scan root:
+
+### `quantakrypto.config.json`
+
+| Key | Type | Description |
+| :--- | :--- | :--- |
+| `include` / `exclude` | `string[]` | File glob filters controlling which paths are scanned. |
+| `noDefaultIgnores` | `boolean` | Disable built-in ignore patterns when `true`. |
+| `maxFileSize` | `number` | Maximum file size (bytes) analyzed by source/config detectors. |
+| `scanMinified` | `boolean` | Include minified source bundles in static scanning. |
+| `source` / `dependencies` / `config` | `boolean` | Toggle source-code detectors, manifest dependency checks, and config detectors. |
+| `disabledRules` | `string[]` | Rule IDs to suppress across the scan. |
+| `severityThreshold` | `string` | Gate severity threshold (`info`, `low`, `medium`, `high`, `critical`). |
+| `baseline` | `string` | Relative path to a baseline findings JSON file. |
+
+### `hndl.yml` (Mosca Exposure Model)
+
+| Key | Default | Description |
+| :--- | :--- | :--- |
+| `version` | `1` | Exposure model schema version (`HNDL_MODEL_VERSION = "1"`). |
+| `horizon.quantumThreatYears` | `15` | Estimated years (`Z`) until a Cryptanalytically Relevant Quantum Computer exists. |
+| `horizon.migrationHorizonYears` | `5` | Estimated years (`Y`) to complete organizational PQC migration. |
+| `defaults.classification` | `internal` | Fallback data sensitivity (`public`, `internal`, `confidential`, `regulated`) for unbound findings. |
+| `assets[]` | `[]` | Array of data asset definitions (`key`, `name`, `classification`, `retentionYears`, `secrecyLifetimeYears`, `paths`, `scopes`). |
 
 ---
 
